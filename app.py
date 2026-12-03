@@ -1,9 +1,15 @@
+import glob
+import os
 import re
 from collections import Counter
 
+import matplotlib.font_manager as fm
+import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import seaborn as sns
 import streamlit as st
 
 st.set_page_config(
@@ -12,6 +18,30 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+# ---------- 0. Matplotlib/Seaborn 한글 폰트 설정 (packages.txt: fonts-nanum 대응) ----------
+def configure_korean_font():
+    nanum_files = glob.glob("/usr/share/fonts/truetype/nanum/*.ttf")
+    if nanum_files:
+        for path in nanum_files:
+            fm.fontManager.addfont(path)
+        preferred = "/usr/share/fonts/truetype/nanum/NanumGothic.ttf"
+        target = preferred if os.path.exists(preferred) else nanum_files[0]
+        plt.rcParams["font.family"] = fm.FontProperties(fname=target).get_name()
+        plt.rcParams["axes.unicode_minus"] = False
+        return
+
+    installed = {f.name for f in fm.fontManager.ttflist}
+    for font_name in ["NanumGothic", "Malgun Gothic", "AppleGothic"]:
+        if font_name in installed:
+            plt.rcParams["font.family"] = font_name
+            plt.rcParams["axes.unicode_minus"] = False
+            return
+    plt.rcParams["axes.unicode_minus"] = False
+
+
+configure_korean_font()
 
 # ---------- 1. 상수 및 전처리 ----------
 REASON_ORDER = [
@@ -25,15 +55,15 @@ REASON_ORDER = [
     "기타",
 ]
 
-REASON_COLORS = {
-    "무등록·불법원료": "#D94848",
-    "화학적 위해·부정물질": "#008B99",
-    "미생물·식중독균": "#F28E2B",
-    "이물 혼입": "#E15759",
+MPL_REASON_COLORS = {
+    "무등록·불법원료": "#1F77B4",
+    "미생물·식중독균": "#FF7F0E",
+    "이물 혼입": "#D62728",
     "잔류농약·의약품": "#8C564B",
-    "품질·함량 부적합": "#B6A600",
-    "표시·기한 위반": "#D37295",
-    "기타": "#9E9E9E",
+    "표시·기한 위반": "#E377C2",
+    "품질·함량 부적합": "#BCBD22",
+    "화학적 위해·부정물질": "#17BECF",
+    "기타": "#7F7F7F",
 }
 
 GRADE_ORDER = ["1등급", "2등급", "3등급", "자율회수", "등급미상"]
@@ -94,8 +124,10 @@ def normalize_region(addr) -> str:
 
 
 @st.cache_data
-def load_data(path: str = "I0490.csv") -> pd.DataFrame:
-    df = pd.read_csv(path, encoding="utf-8")
+def load_data() -> pd.DataFrame:
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    csv_path = os.path.join(base_dir, "I0490.csv")
+    df = pd.read_csv(csv_path, encoding="utf-8")
     df["CRET_DT"] = pd.to_datetime(df["CRET_DTM"], errors="coerce")
     df["YEAR"] = df["CRET_DT"].dt.year
     df["MONTH"] = df["CRET_DT"].dt.month
@@ -147,7 +179,6 @@ selected_types = st.sidebar.multiselect("식품 유형", available_types, defaul
 available_reasons = [r for r in REASON_ORDER if r in df_raw["REASON_CAT"].unique()]
 selected_reasons = st.sidebar.multiselect("위해 사유 범주", available_reasons, default=available_reasons)
 
-# 전체 연도 기준(Tab 2 기간 편중 비교용) + 기간 필터 적용(전체 분석용)
 df_all_years = df_raw[
     df_raw["GRADE_CLEAN"].isin(selected_grades)
     & df_raw["PRDLST_TYPE_CLEAN"].isin(selected_types)
@@ -159,7 +190,7 @@ df = df_all_years[df_all_years["YEAR"].between(year_range[0], year_range[1])].co
 # ---------- 3. 헤더 및 상단 KPI ----------
 st.title("🔍 뉴스 속 위생 불량, 정말 가장 위험한 식품 사고일까?")
 st.markdown(
-    "식약처 식품 회수·판매중지 공공데이터(`I0490.csv`)를 기반으로 **유형별 취약점 · 1등급 반전 · 데이터 기간 편중(최근 2년 vs 장기) · 인허가 검증 · 세부품목/지역/업체**를 다차원 분석하는 대시보드입니다."
+    "식약처 식품 회수·판매중지 공공데이터(`I0490.csv`)를 **Matplotlib · Seaborn 정밀 분석 차트**와 **Plotly 인터랙티브 다차원 시각화**로 함께 탐색하는 대시보드입니다."
 )
 
 if df.empty:
@@ -182,23 +213,159 @@ k4.metric("최다 위해 사유", top_reason, f"{top_reason_cnt}건 ({top_reason
 
 st.divider()
 
-# ---------- 4. 5개 인터랙티브 탭 ----------
+# ---------- 4. 5개 탭 ----------
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "📊 1. 종합 구조 & 통념 검증",
+    "📊 1. 핵심 구조 & 통념 검증",
     "⚠️ 2. 데이터 특징·한계 & 반전",
     "⏳ 3. 인허가 이중 검증 & 계절성",
     "🗺️ 4. 세부 품목 · 지역 · 반복 업체",
     "🔎 5. 원문 키워드 & 제품 검색기",
 ])
 
-# ==================== TAB 1: 기존 핵심 차트 3종 + 생키 ====================
+# ==================== TAB 1: 기존 Matplotlib/Seaborn 3종 + Plotly 생키 ====================
 with tab1:
-    st.subheader("① 식품 유형 → 위해 사유 → 회수 등급 연결 흐름 (Sankey Diagram)")
-    st.caption("식품 유형(좌) → 위해 사유(중) → 회수 등급(우)의 전체 구조를 한눈에 탐색합니다.")
+    st.subheader("① 식품 유형별 위해 요인 구조 — 유형 내 비중 % 히트맵 (Seaborn)")
+    top_types_hm = df["PRDLST_TYPE_CLEAN"].value_counts().head(7).index.tolist()
+    df_hm = df[df["PRDLST_TYPE_CLEAN"].isin(top_types_hm)]
 
-    top_types_sankey = df["PRDLST_TYPE_CLEAN"].value_counts().head(7).index.tolist()
-    df_sk = df[df["PRDLST_TYPE_CLEAN"].isin(top_types_sankey)].copy()
+    if not df_hm.empty:
+        ct_cnt = pd.crosstab(df_hm["PRDLST_TYPE_CLEAN"], df_hm["REASON_CAT"])
+        col_order_hm = [
+            c for c in [
+                "기타", "무등록·불법원료", "미생물·식중독균", "이물 혼입",
+                "잔류농약·의약품", "표시·기한 위반", "품질·함량 부적합", "화학적 위해·부정물질",
+            ]
+            if c in ct_cnt.columns
+        ]
+        ct_cnt = ct_cnt.reindex(index=top_types_hm, columns=col_order_hm, fill_value=0)
+        ct_pct = ct_cnt.div(ct_cnt.sum(axis=1), axis=0) * 100
 
+        annot_df = pd.DataFrame(
+            [
+                [f"{ct_pct.iloc[i, j]:.0f}%\n({ct_cnt.iloc[i, j]})" if ct_cnt.iloc[i, j] > 0 else "" for j in range(ct_cnt.shape[1])]
+                for i in range(ct_cnt.shape[0])
+            ],
+            index=ct_pct.index,
+            columns=ct_pct.columns,
+        )
+
+        fig_hm, ax_hm = plt.subplots(figsize=(11, 5.2))
+        sns.heatmap(
+            ct_pct,
+            annot=annot_df,
+            fmt="",
+            cmap="YlOrRd",
+            linewidths=0.6,
+            linecolor="white",
+            cbar_kws={"label": "유형 내 비중 (%)"},
+            annot_kws={"size": 9.5},
+            ax=ax_hm,
+        )
+        ax_hm.set_title("식품 유형별 위해 요인 구조 (유형 내 비중 %)", fontsize=13, fontweight="bold", pad=12)
+        ax_hm.set_xlabel("")
+        ax_hm.set_ylabel("")
+        plt.xticks(rotation=20, ha="right", fontsize=10)
+        plt.yticks(rotation=0, fontsize=10)
+        fig_hm.tight_layout()
+        st.pyplot(fig_hm)
+        plt.close(fig_hm)
+
+    st.divider()
+    c1, c2 = st.columns([1.15, 1])
+
+    with c1:
+        st.subheader("② 회수 등급별 사유 비중 % (Matplotlib)")
+        df_g = df[df["GRADE_CLEAN"].isin(["1등급", "2등급", "3등급"])]
+        if not df_g.empty:
+            ct_g = pd.crosstab(df_g["GRADE_CLEAN"], df_g["REASON_CAT"], normalize="index") * 100
+            grade_idx = [g for g in ["1등급", "2등급", "3등급"] if g in ct_g.index]
+            stack_cols = [
+                c for c in [
+                    "무등록·불법원료", "미생물·식중독균", "이물 혼입", "잔류농약·의약품",
+                    "표시·기한 위반", "품질·함량 부적합", "화학적 위해·부정물질", "기타",
+                ]
+                if c in ct_g.columns
+            ]
+            ct_g = ct_g.reindex(index=grade_idx, columns=stack_cols, fill_value=0)
+
+            fig_g, ax_g = plt.subplots(figsize=(7.5, 4.4))
+            left = np.zeros(len(grade_idx))
+            for col in stack_cols:
+                vals = ct_g[col].values
+                ax_g.barh(
+                    grade_idx,
+                    vals,
+                    left=left,
+                    label=col,
+                    color=MPL_REASON_COLORS.get(col, "#888888"),
+                    height=0.55,
+                )
+                for idx, (l_val, v_val) in enumerate(zip(left, vals)):
+                    if v_val >= 10:
+                        ax_g.text(
+                            l_val + v_val / 2,
+                            idx,
+                            f"{v_val:.0f}%",
+                            ha="center",
+                            va="center",
+                            color="white",
+                            fontsize=9,
+                            fontweight="bold",
+                        )
+                left += vals
+
+            ax_g.invert_yaxis()
+            ax_g.set_xlim(0, 100)
+            ax_g.set_xlabel("비중 (%)", fontsize=10)
+            ax_g.set_title("회수 등급별 사유 비중 (%)", fontsize=12, fontweight="bold", pad=10)
+            ax_g.spines["top"].set_visible(False)
+            ax_g.spines["right"].set_visible(False)
+            ax_g.legend(
+                loc="upper center",
+                bbox_to_anchor=(0.5, -0.18),
+                ncol=3,
+                frameon=False,
+                fontsize=8.5,
+            )
+            fig_g.tight_layout()
+            st.pyplot(fig_g)
+            plt.close(fig_g)
+        else:
+            st.info("1~3등급 데이터가 필터에 포함되어 있지 않습니다.")
+
+    with c2:
+        st.subheader("③ 1등급(최고위해) 회수 원인 순위 (Matplotlib)")
+        df_g1 = df[df["GRADE_CLEAN"] == "1등급"]
+        if not df_g1.empty:
+            g1_cnt = df_g1["REASON_CAT"].value_counts()
+            fig_g1, ax_g1 = plt.subplots(figsize=(6.8, 4.4))
+            bars = ax_g1.barh(g1_cnt.index[::-1], g1_cnt.values[::-1], color="#C95A5A", height=0.6)
+            for bar, v in zip(bars, g1_cnt.values[::-1]):
+                pct = v / len(df_g1) * 100
+                ax_g1.text(
+                    v + max(g1_cnt.values) * 0.02,
+                    bar.get_y() + bar.get_height() / 2,
+                    f"{v}건 ({pct:.1f}%)",
+                    va="center",
+                    fontsize=9.5,
+                    fontweight="bold",
+                )
+            ax_g1.set_xlim(0, g1_cnt.max() * 1.32)
+            ax_g1.set_xlabel("1등급 회수 건수 (건)", fontsize=10)
+            ax_g1.set_title(f"1등급(최고위해) 회수 원인 순위 (총 {len(df_g1)}건)", fontsize=12, fontweight="bold", pad=10)
+            ax_g1.spines["top"].set_visible(False)
+            ax_g1.spines["right"].set_visible(False)
+            fig_g1.tight_layout()
+            st.pyplot(fig_g1)
+            plt.close(fig_g1)
+        else:
+            st.info("현재 필터에 1등급 데이터가 없습니다.")
+
+    st.divider()
+    st.subheader("④ 식품 유형 → 위해 사유 → 회수 등급 통합 흐름 (Plotly 인터랙티브 Sankey)")
+    st.caption("위 3개 차트의 관계를 한 번에 연결해 탐색할 수 있습니다. 노드나 흐름에 마우스를 올려 세부 건수를 확인하세요.")
+
+    df_sk = df[df["PRDLST_TYPE_CLEAN"].isin(top_types_hm)].copy()
     if not df_sk.empty:
         types_list = df_sk["PRDLST_TYPE_CLEAN"].value_counts().index.tolist()
         reasons_list = [r for r in REASON_ORDER if r in df_sk["REASON_CAT"].unique()]
@@ -212,20 +379,18 @@ with tab1:
         node_labels = types_list + reasons_list + grades_list
         node_colors = (
             ["#5C768D"] * len(types_list)
-            + [REASON_COLORS.get(r, "#888888") for r in reasons_list]
+            + [MPL_REASON_COLORS.get(r, "#888888") for r in reasons_list]
             + [GRADE_COLORS.get(g, "#888888") for g in grades_list]
         )
         key_to_idx = {k: i for i, k in enumerate(node_keys)}
 
         link_src, link_tgt, link_val = [], [], []
-        g_tr = df_sk.groupby(["PRDLST_TYPE_CLEAN", "REASON_CAT"]).size().reset_index(name="cnt")
-        for _, row in g_tr.iterrows():
+        for _, row in df_sk.groupby(["PRDLST_TYPE_CLEAN", "REASON_CAT"]).size().reset_index(name="cnt").iterrows():
             link_src.append(key_to_idx[("T", row["PRDLST_TYPE_CLEAN"])])
             link_tgt.append(key_to_idx[("R", row["REASON_CAT"])])
             link_val.append(int(row["cnt"]))
 
-        g_rg = df_sk.groupby(["REASON_CAT", "GRADE_CLEAN"]).size().reset_index(name="cnt")
-        for _, row in g_rg.iterrows():
+        for _, row in df_sk.groupby(["REASON_CAT", "GRADE_CLEAN"]).size().reset_index(name="cnt").iterrows():
             link_src.append(key_to_idx[("R", row["REASON_CAT"])])
             link_tgt.append(key_to_idx[("G", row["GRADE_CLEAN"])])
             link_val.append(int(row["cnt"]))
@@ -249,176 +414,62 @@ with tab1:
                 )
             ]
         )
-        fig_sankey.update_layout(height=450, margin=dict(l=10, r=10, t=20, b=10), font=dict(size=12))
+        fig_sankey.update_layout(height=440, margin=dict(l=10, r=10, t=20, b=10), font=dict(size=12))
         st.plotly_chart(fig_sankey, use_container_width=True)
-
-    st.divider()
-    st.subheader("② [기존 차트 1] 식품 유형별 위해 요인 구조 (유형 내 비중 % 히트맵)")
-
-    top_types_hm = df["PRDLST_TYPE_CLEAN"].value_counts().head(7).index.tolist()
-    df_hm = df[df["PRDLST_TYPE_CLEAN"].isin(top_types_hm)]
-    ct_cnt = pd.crosstab(df_hm["PRDLST_TYPE_CLEAN"], df_hm["REASON_CAT"])
-    ct_cnt = ct_cnt.reindex(index=top_types_hm, columns=[r for r in REASON_ORDER if r in ct_cnt.columns], fill_value=0)
-    ct_pct = ct_cnt.div(ct_cnt.sum(axis=1), axis=0) * 100
-
-    text_matrix = [
-        [f"{ct_pct.iloc[i, j]:.0f}%<br>({ct_cnt.iloc[i, j]})" if ct_cnt.iloc[i, j] > 0 else "" for j in range(ct_cnt.shape[1])]
-        for i in range(ct_cnt.shape[0])
-    ]
-
-    fig_hm = go.Figure(
-        data=go.Heatmap(
-            z=ct_pct.values,
-            x=ct_pct.columns.tolist(),
-            y=ct_pct.index.tolist(),
-            text=text_matrix,
-            texttemplate="%{text}",
-            textfont={"size": 11},
-            colorscale="YlOrRd",
-            hovertemplate="식품유형: %{y}<br>위해사유: %{x}<br>유형 내 비중: %{z:.1f}%<extra></extra>",
-            colorbar=dict(title="비중(%)"),
-        )
-    )
-    fig_hm.update_layout(
-        height=420,
-        margin=dict(l=10, r=10, t=20, b=10),
-        yaxis=dict(autorange="reversed"),
-        xaxis=dict(tickangle=-20),
-    )
-    st.plotly_chart(fig_hm, use_container_width=True)
-
-    st.divider()
-    c1, c2 = st.columns([1.2, 1])
-
-    with c1:
-        st.subheader("③ [기존 차트 2] 회수 등급별 사유 비중 (%)")
-        df_g = df[df["GRADE_CLEAN"].isin(["1등급", "2등급", "3등급"])]
-        if not df_g.empty:
-            ct_g = pd.crosstab(df_g["GRADE_CLEAN"], df_g["REASON_CAT"], normalize="index") * 100
-            ct_g_cnt = pd.crosstab(df_g["GRADE_CLEAN"], df_g["REASON_CAT"])
-            grade_idx = [g for g in ["1등급", "2등급", "3등급"] if g in ct_g.index]
-            ct_g = ct_g.reindex(grade_idx)
-
-            fig_grade = go.Figure()
-            for r in [x for x in REASON_ORDER if x in ct_g.columns]:
-                vals = ct_g[r].values
-                cnts = ct_g_cnt.reindex(grade_idx)[r].values
-                fig_grade.add_trace(
-                    go.Bar(
-                        y=grade_idx,
-                        x=vals,
-                        name=r,
-                        orientation="h",
-                        marker_color=REASON_COLORS.get(r, "#888"),
-                        text=[f"{v:.0f}%" if v >= 8 else "" for v in vals],
-                        textposition="inside",
-                        customdata=cnts,
-                        hovertemplate=f"{r}<br>%{{y}}: %{{x:.1f}}% (%{{customdata}}건)<extra></extra>",
-                    )
-                )
-            fig_grade.update_layout(
-                barmode="stack",
-                height=380,
-                xaxis=dict(title="비중 (%)", range=[0, 100]),
-                yaxis=dict(autorange="reversed"),
-                legend=dict(orientation="h", yanchor="bottom", y=-0.38, xanchor="center", x=0.5),
-                margin=dict(l=10, r=10, t=10, b=10),
-            )
-            st.plotly_chart(fig_grade, use_container_width=True)
-        else:
-            st.info("1~3등급 데이터가 필터에 포함되어 있지 않습니다.")
-
-    with c2:
-        st.subheader("④ [기존 차트 3] 1등급(최고위해) 회수 원인 순위")
-        df_g1 = df[df["GRADE_CLEAN"] == "1등급"]
-        if not df_g1.empty:
-            g1_counts = df_g1["REASON_CAT"].value_counts().reset_index()
-            g1_counts.columns = ["위해사유", "건수"]
-            g1_counts["비중(%)"] = g1_counts["건수"] / len(df_g1) * 100
-            g1_counts["라벨"] = g1_counts.apply(lambda x: f"{x['건수']}건 ({x['비중(%)']:.1f}%)", axis=1)
-
-            fig_g1 = px.bar(
-                g1_counts,
-                x="건수",
-                y="위해사유",
-                orientation="h",
-                text="라벨",
-                color="위해사유",
-                color_discrete_map=REASON_COLORS,
-            )
-            fig_g1.update_traces(textposition="outside", showlegend=False)
-            fig_g1.update_layout(
-                height=380,
-                yaxis=dict(categoryorder="total ascending", title=""),
-                xaxis=dict(title="1등급 회수 건수 (건)", range=[0, g1_counts["건수"].max() * 1.28]),
-                margin=dict(l=10, r=10, t=10, b=10),
-            )
-            st.plotly_chart(fig_g1, use_container_width=True)
-        else:
-            st.info("현재 필터에 1등급 데이터가 없습니다.")
 
 # ==================== TAB 2: 데이터 특징·한계 & 결론의 반전 ====================
 with tab2:
-    st.subheader("① [기존 차트 4] 연도별 식품 회수·판매중지 공고 건수 (기간 편중 확인)")
-    st.caption("기간 편중 비교를 위해 이 탭의 기간 대조 차트는 사이드바의 연도 필터와 무관하게 **전체 연도(2013~2026)** 기준으로 표시됩니다.")
+    st.subheader("① 연도별 식품 회수·판매중지 공고 건수 — 기간 편중 확인 (Matplotlib)")
+    st.caption("기간 편중과 반전 구조를 정확히 비교하기 위해 이 탭의 기간 대조 차트는 **전체 연도(2013~2026)** 기준으로 표시됩니다.")
 
     if not df_all_years.empty:
-        yr_cnt = df_all_years["YEAR"].value_counts().sort_index().reset_index()
-        yr_cnt.columns = ["YEAR", "건수"]
-        yr_total = yr_cnt["건수"].sum()
-        yr_cnt["비중(%)"] = yr_cnt["건수"] / yr_total * 100
-        yr_cnt["YEAR_STR"] = yr_cnt["YEAR"].astype(str)
-        yr_cnt["기간구분"] = yr_cnt["YEAR"].apply(
-            lambda y: "최근 2년 집중 (2025~2026)" if y >= 2025 else "과거 기간 (2013~2024)"
-        )
-        yr_cnt["라벨"] = yr_cnt.apply(lambda r: f"{r['건수']}건<br>({r['비중(%)']:.1f}%)", axis=1)
+        year_counts = df_all_years["YEAR"].value_counts().sort_index()
+        total_yr = int(year_counts.sum())
+        bar_colors = ["#D9534F" if y >= 2025 else "#B0B8C1" for y in year_counts.index]
 
-        recent_n = int((df_all_years["YEAR"] >= 2025).sum())
-        recent_pct = recent_n / yr_total * 100
-        past_n = yr_total - recent_n
+        fig_yr_mpl, ax_yr_mpl = plt.subplots(figsize=(10.5, 4.3))
+        bars = ax_yr_mpl.bar(year_counts.index.astype(str), year_counts.values, color=bar_colors, width=0.6)
+        for bar, v in zip(bars, year_counts.values):
+            pct = v / total_yr * 100
+            ax_yr_mpl.text(
+                bar.get_x() + bar.get_width() / 2,
+                v + max(year_counts.values) * 0.02,
+                f"{v}건\n({pct:.1f}%)",
+                ha="center",
+                va="bottom",
+                fontsize=8.5,
+                fontweight="bold",
+            )
+        ax_yr_mpl.set_title(f"연도별 식품 회수·판매중지 공고 건수 (총 {total_yr:,}건)", fontsize=13, fontweight="bold", pad=12)
+        ax_yr_mpl.set_xlabel("등록 연도 (CRET_DTM 기준)", fontsize=10.5)
+        ax_yr_mpl.set_ylabel("공고 건수 (건)", fontsize=10.5)
+        ax_yr_mpl.set_ylim(0, year_counts.max() * 1.24)
+        ax_yr_mpl.spines["top"].set_visible(False)
+        ax_yr_mpl.spines["right"].set_visible(False)
+        fig_yr_mpl.tight_layout()
+        st.pyplot(fig_yr_mpl)
+        plt.close(fig_yr_mpl)
 
-        fig_yr_bias = px.bar(
-            yr_cnt,
-            x="YEAR_STR",
-            y="건수",
-            color="기간구분",
-            text="라벨",
-            color_discrete_map={
-                "최근 2년 집중 (2025~2026)": "#D9534F",
-                "과거 기간 (2013~2024)": "#B0B8C1",
-            },
-            labels={"YEAR_STR": "등록 연도 (CRET_DTM 기준)", "건수": "공고 건수 (건)"},
-        )
-        fig_yr_bias.update_traces(textposition="outside")
-        fig_yr_bias.update_layout(
-            height=400,
-            yaxis=dict(range=[0, yr_cnt["건수"].max() * 1.25]),
-            legend=dict(orientation="h", y=1.08, xanchor="right", x=1),
-            margin=dict(l=10, r=10, t=30, b=10),
-        )
-        st.plotly_chart(fig_yr_bias, use_container_width=True)
-
-        # 핵심 반전 요약 배너
         rec_df = df_all_years[df_all_years["YEAR"] >= 2025]
         past_df = df_all_years[df_all_years["YEAR"] < 2025]
+        recent_n = len(rec_df)
+        recent_pct = recent_n / total_yr * 100
         rec_micro = int((rec_df["REASON_CAT"] == "미생물·식중독균").sum())
         rec_foreign = int((rec_df["REASON_CAT"] == "이물 혼입").sum())
-        rec_hygiene_pct = (rec_micro + rec_foreign) / len(rec_df) * 100 if len(rec_df) else 0
+        rec_hygiene_pct = (rec_micro + rec_foreign) / recent_n * 100 if recent_n else 0
         past_illegal = int((past_df["REASON_CAT"] == "무등록·불법원료").sum())
         past_illegal_pct = past_illegal / len(past_df) * 100 if len(past_df) else 0
 
         b1, b2, b3 = st.columns(3)
-        b1.metric("최근 2년(2025~2026) 편중도", f"{recent_pct:.1f}%", f"{recent_n}건 / 전체 {yr_total}건")
+        b1.metric("최근 2년(2025~2026) 편중도", f"{recent_pct:.1f}%", f"{recent_n}건 / 전체 {total_yr}건")
         b2.metric("최근 2년 내 미생물·이물 비중", f"{rec_hygiene_pct:.1f}%", f"미생물 {rec_micro}건 + 이물 {rec_foreign}건")
-        b3.metric("과거(2013~2024) 무등록·불법원료 비중", f"{past_illegal_pct:.1f}%", f"{past_illegal}건 / 과거 {past_n}건")
+        b3.metric("과거(2013~2024) 무등록·불법원료 비중", f"{past_illegal_pct:.1f}%", f"{past_illegal}건 / 과거 {len(past_df)}건")
 
         st.divider()
         st.subheader("② 데이터의 특징을 보니 생긴 반전: 단기 체감(위생·이물) vs 장기 위험(무허가 제조)")
 
         p1, p2 = st.columns(2)
-
         with p1:
-            # 과거 vs 최근 2년 내부 구성 비교
             p_ct = pd.crosstab(df_all_years["PERIOD_GROUP"], df_all_years["REASON_CAT"], normalize="index") * 100
             p_cnt = pd.crosstab(df_all_years["PERIOD_GROUP"], df_all_years["REASON_CAT"])
             p_order = [p for p in ["과거 기간 (2013~2024)", "최근 2년 (2025~2026)"] if p in p_ct.index]
@@ -433,7 +484,7 @@ with tab2:
                         x=p_order,
                         y=vals,
                         name=r,
-                        marker_color=REASON_COLORS.get(r, "#888"),
+                        marker_color=MPL_REASON_COLORS.get(r, "#888"),
                         text=[f"{v:.1f}%" if v >= 7 else "" for v in vals],
                         textposition="inside",
                         customdata=cnts,
@@ -451,7 +502,6 @@ with tab2:
             st.plotly_chart(fig_p_comp, use_container_width=True)
 
         with p2:
-            # 사유별 최근 2년 집중도 (%)
             conc_df = (
                 df_all_years[df_all_years["REASON_CAT"] != "기타"]
                 .groupby("REASON_CAT", as_index=False)
@@ -480,7 +530,12 @@ with tab2:
                     hover_data={"과거건수": True, "최근2년건수": True, "전체건수": True},
                     labels={"REASON_CAT": ""},
                 )
-                fig_conc.add_vline(x=recent_pct, line_dash="dash", line_color="#444", annotation_text=f"전체 평균 {recent_pct:.1f}%")
+                fig_conc.add_vline(
+                    x=recent_pct,
+                    line_dash="dash",
+                    line_color="#444",
+                    annotation_text=f"전체 평균 {recent_pct:.1f}%",
+                )
                 fig_conc.update_traces(textposition="outside")
                 fig_conc.update_layout(
                     title="위해 사유별 '최근 2년(2025~2026)' 집중도 (%)",
@@ -493,28 +548,33 @@ with tab2:
 
         st.success(
             "**📌 수정된 결론 (균형 잡힌 정책 제언):** "
-            "전체 누적(389건)만 보면 1등급 최다 원인인 **무등록·불법원료**가 가장 두드러지지만, 연도 분포를 뜯어보면 **이물 혼입(96.2%)과 미생물·식중독균(80.0%)은 최근 2년(2025~2026)에 급격히 집중된 핵심 회수 사유**입니다. "
+            "전체 누적(389건)만 보면 1등급 최다 원인인 **무등록·불법원료**가 가장 두드러지지만, 연도 분포를 확인하면 **이물 혼입(96.2%)과 미생물·식중독균(80.0%)은 최근 2년(2025~2026)에 급격히 집중된 핵심 회수 사유**입니다. "
             "반면 **무등록·불법원료는 2013년부터 꾸준히 1등급 위해를 일으켜 온 장기적 원인(과거 60.6% · 최근 39.4%)**입니다. "
-            "따라서 **최근 급증한 위생·이물 관리 강화에 집중하는 동시에, 무허가 제조를 원천 차단하는 제도적 보완이 병행**되어야 합니다."
+            "따라서 **위생·이물 관리에 집중하는 동시에, 무허가 제조를 막는 제도적 보완이 병행**되어야 합니다."
         )
 
         st.divider()
         st.subheader("③ 데이터 한계점 2: 비정형 서술형 텍스트(161종)의 범주화 필요성")
         st.caption(
-            f"원본 데이터의 회수 사유(`RTRVLPRVNS`)는 표준 코드가 아닌 **총 {df_raw['RTRVLPRVNS'].nunique()}종의 자유 서술형 텍스트**로 기록되어 있어, "
-            "대규모 데이터 확장 시 식약처 차원의 표준 위반 코드화 또는 자동 분류 체계가 필요합니다."
+            f"원본 데이터의 회수 사유(`RTRVLPRVNS`)는 표준 코드가 아닌 **총 {df_raw['RTRVLPRVNS'].nunique()}종의 서술형 텍스트**로 기록되어 있어, "
+            "데이터 규모가 커질수록 표준 위반 코드화 또는 자동 분류 체계가 필요합니다."
         )
         sample_unstructured = (
             df_raw[["PRDTNM", "RTRVLPRVNS", "REASON_CAT", "GRADE_CLEAN"]]
             .drop_duplicates(subset=["RTRVLPRVNS"])
             .head(12)
-            .rename(columns={"PRDTNM": "제품명 예시", "RTRVLPRVNS": "원본 서술형 회수사유 (비정형)", "REASON_CAT": "정제된 7대 범주", "GRADE_CLEAN": "등급"})
+            .rename(columns={
+                "PRDTNM": "제품명 예시",
+                "RTRVLPRVNS": "원본 서술형 회수사유 (비정형)",
+                "REASON_CAT": "정제된 7대 범주",
+                "GRADE_CLEAN": "등급",
+            })
         )
         st.dataframe(sample_unstructured, use_container_width=True, hide_index=True)
 
 # ==================== TAB 3: 인허가 이중 검증 & 시계열/계절성 ====================
 with tab3:
-    st.subheader("① 텍스트 분류 없는 이중 검증: 인허가·품목보고 보유 여부별 회수 등급")
+    st.subheader("① 텍스트 분류 없는 이중 검증: 인허가·품목보고 보유 여부별 회수 등급 (Plotly)")
     st.info(
         "💡 서술형 사유 키워드 분류에 의존하지 않고 식약처 원본 행정 컬럼(`LCNS_NO`, `PRDLST_REPORT_NO`)만 비교해도, "
         "**인허가번호 미보유 건의 1등급 비중이 압도적으로 높음**을 독립적으로 검증할 수 있습니다."
@@ -576,7 +636,7 @@ with tab3:
         st.plotly_chart(fig_rep, use_container_width=True)
 
     st.divider()
-    st.subheader("② 연도별 위해 사유 누적 추이")
+    st.subheader("② 연도별 위해 사유 누적 추이 (Plotly)")
     yr_reason = df.groupby(["YEAR", "REASON_CAT"]).size().reset_index(name="건수")
     yr_reason["YEAR_STR"] = yr_reason["YEAR"].astype(str)
     fig_yr = px.bar(
@@ -584,7 +644,7 @@ with tab3:
         x="YEAR_STR",
         y="건수",
         color="REASON_CAT",
-        color_discrete_map=REASON_COLORS,
+        color_discrete_map=MPL_REASON_COLORS,
         category_orders={"REASON_CAT": REASON_ORDER},
         labels={"YEAR_STR": "등록 연도 (CRET_DTM 기준)", "건수": "공고 건수 (건)", "REASON_CAT": "위해 사유"},
     )
@@ -597,7 +657,7 @@ with tab3:
     st.plotly_chart(fig_yr, use_container_width=True)
 
     st.divider()
-    st.subheader("③ 월별 계절성 검증: '여름철 식중독' 통념 vs '무등록·불법원료' 연중 발생")
+    st.subheader("③ 월별 계절성 검증: '여름철 식중독' 통념 vs '무등록·불법원료' 연중 발생 (Plotly)")
     months = list(range(1, 13))
     m_all = df.groupby("MONTH").size().reindex(months, fill_value=0)
     m_micro = df[df["REASON_CAT"] == "미생물·식중독균"].groupby("MONTH").size().reindex(months, fill_value=0)
@@ -607,7 +667,7 @@ with tab3:
     month_labels = [f"{m}월" for m in months]
     fig_month = go.Figure()
     fig_month.add_trace(go.Bar(x=month_labels, y=m_all.values, name="전체 회수", marker_color="rgba(180, 190, 200, 0.45)"))
-    fig_month.add_trace(go.Scatter(x=month_labels, y=m_micro.values, name="미생물·식중독균", mode="lines+markers", line=dict(color="#F28E2B", width=3)))
+    fig_month.add_trace(go.Scatter(x=month_labels, y=m_micro.values, name="미생물·식중독균", mode="lines+markers", line=dict(color="#FF7F0E", width=3)))
     fig_month.add_trace(go.Scatter(x=month_labels, y=m_illegal.values, name="무등록·불법원료", mode="lines+markers", line=dict(color="#D94848", width=3)))
     fig_month.add_trace(go.Scatter(x=month_labels, y=m_foreign.values, name="이물 혼입", mode="lines+markers", line=dict(color="#59A14F", width=2, dash="dot")))
     fig_month.update_layout(
@@ -795,6 +855,10 @@ with tab5:
             st.markdown(f"**회수 방법:** {row['RTRVLPLANDOC_RTRVLMTHD']}")
         with d2:
             if row["FIRST_IMG"]:
-                st.image(row["FIRST_IMG"], caption="식약처 등록 회수 제품 이미지", use_container_width=True)
+                try:
+                    st.image(row["FIRST_IMG"], caption="식약처 등록 회수 제품 이미지", use_container_width=True)
+                except Exception:
+                    st.info("이미지를 직접 불러오지 못했습니다.")
+                st.link_button("🔗 식약처 원본 제품 이미지 보기", row["FIRST_IMG"])
             else:
                 st.info("등록된 제품 이미지가 없습니다.")
