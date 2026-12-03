@@ -6,12 +6,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
 import seaborn as sns
 import streamlit as st
 
 st.set_page_config(
-    page_title="국내 식품 회수·판매중지 다차원 분석 대시보드",
+    page_title="국내 식품 회수·판매중지 위해 요인 분석 대시보드",
     page_icon="🔍",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -86,34 +85,6 @@ def classify_reason(text: str) -> str:
     return "기타"
 
 
-def normalize_region(addr) -> str:
-    if pd.isna(addr):
-        return "미상"
-    s = str(addr).strip()
-    mapping = [
-        ("경기", "경기"),
-        ("서울", "서울"),
-        ("인천", "인천"),
-        ("부산", "부산"),
-        ("대구", "대구"),
-        ("대전", "대전"),
-        ("울산", "울산"),
-        ("세종", "세종"),
-        ("강원", "강원"),
-        ("충청북", "충북"), ("충북", "충북"),
-        ("충청남", "충남"), ("충남", "충남"),
-        ("전북", "전북"), ("전라북", "전북"),
-        ("전남광주", "전남·광주"), ("전남", "전남·광주"), ("광주", "전남·광주"),
-        ("경상북", "경북"), ("경북", "경북"),
-        ("경상남", "경남"), ("경남", "경남"),
-        ("제주", "제주"),
-    ]
-    for prefix, label in mapping:
-        if s.startswith(prefix):
-            return label
-    return "기타"
-
-
 @st.cache_data
 def load_data() -> pd.DataFrame:
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -121,14 +92,17 @@ def load_data() -> pd.DataFrame:
     df = pd.read_csv(csv_path, encoding="utf-8")
     df["CRET_DT"] = pd.to_datetime(df["CRET_DTM"], errors="coerce")
     df["YEAR"] = df["CRET_DT"].dt.year
-    df["MONTH"] = df["CRET_DT"].dt.month
     df["PERIOD_GROUP"] = df["YEAR"].apply(
         lambda y: "최근 2년 (2025~2026)" if y >= 2025 else "과거 (2013~2024)"
     )
     df["PRDLST_TYPE_CLEAN"] = df["PRDLST_TYPE"].fillna("미분류(무등록 등)")
     df["GRADE_CLEAN"] = df["RTRVL_GRDCD_NM"].fillna("등급미상")
     df["REASON_CAT"] = df["RTRVLPRVNS"].apply(classify_reason)
-    df["REGION"] = df["ADDR"].apply(normalize_region)
+    df["HAS_LCNS"] = df["LCNS_NO"].notnull()
+    df["HAS_REPORT"] = df["PRDLST_REPORT_NO"].notnull()
+    df["HAS_BRCD"] = df["BRCDNO"].notnull()
+    df["HAS_ALL_3"] = df["HAS_LCNS"] & df["HAS_REPORT"] & df["HAS_BRCD"]
+    df["LCNS_STATUS"] = df["HAS_LCNS"].map({True: "보유", False: "미보유"})
     df["FIRST_IMG"] = df["IMG_FILE_PATH"].apply(
         lambda x: str(x).split(",")[0].strip() if pd.notna(x) and str(x).strip() else ""
     )
@@ -139,19 +113,19 @@ df_raw = load_data()
 
 # ---------- 2. 사이드바 전역 필터 ----------
 st.sidebar.title("🎛️ 분석 필터")
-st.sidebar.caption("식약처 식품안전나라 Open API (`I0490.csv`, 총 389건)")
+st.sidebar.caption("출처: 식약처 식품안전나라 Open API (`I0490.csv`, 총 389건)")
 
 min_year, max_year = int(df_raw["YEAR"].min()), int(df_raw["YEAR"].max())
 
 period_mode = st.sidebar.radio(
-    "기간 선택",
-    ["전체 기간 (2013~2026)", "최근 2년 (2025~2026)", "과거 기간 (2013~2024)", "직접 설정"],
+    "공고 기간 선택",
+    ["전체 기간 (2013~2026)", "최근 2년 집중 (2025~2026)", "과거 기간 (2013~2024)", "직접 설정"],
     index=0,
 )
 
 if period_mode == "전체 기간 (2013~2026)":
     year_range = (min_year, max_year)
-elif period_mode == "최근 2년 (2025~2026)":
+elif period_mode == "최근 2년 집중 (2025~2026)":
     year_range = (2025, max_year)
 elif period_mode == "과거 기간 (2013~2024)":
     year_range = (min_year, 2024)
@@ -175,36 +149,43 @@ df_all_years = df_raw[
 
 df = df_all_years[df_all_years["YEAR"].between(year_range[0], year_range[1])].copy()
 
-# ---------- 3. 헤더 및 핵심 KPI ----------
+# ---------- 3. 헤더 · 핵심 질문 앵커 · KPI ----------
 st.title("🔍 뉴스 속 위생 불량, 가장 위험한 식품 사고일까?")
-st.caption("식약처 식품 회수·판매중지 공공데이터(`I0490.csv`) 기반 식품 유형 · 등급 · 시계열 · 세부 품목 · 지역 다차원 분석")
+st.markdown(
+    """
+    **핵심 질문 ①** 식품 유형마다 자주 발생하는 회수 원인이 다른가?  | 
+    **핵심 질문 ②** 실제로 이물·식중독균이 가장 치명적인 **1등급 회수**의 주요 사유일까?
+    """
+)
 
 if df.empty:
     st.warning("선택한 필터 조건에 해당하는 데이터가 없습니다. 좌측 사이드바에서 조건을 조정해 주세요.")
     st.stop()
 
 total_n = len(df)
-g1_n = int((df["GRADE_CLEAN"] == "1등급").sum())
+df_g1_all = df[df["GRADE_CLEAN"] == "1등급"]
+g1_n = len(df_g1_all)
+g1_top_reason = df_g1_all["REASON_CAT"].value_counts().index[0] if g1_n > 0 else "해당 없음"
+g1_top_cnt = int(df_g1_all["REASON_CAT"].value_counts().iloc[0]) if g1_n > 0 else 0
+g1_top_pct = (g1_top_cnt / g1_n * 100) if g1_n > 0 else 0.0
 hygiene_n = int(df["REASON_CAT"].isin(["미생물·식중독균", "이물 혼입"]).sum())
-top_reason = df["REASON_CAT"].value_counts().index[0]
-top_reason_cnt = int(df["REASON_CAT"].value_counts().iloc[0])
 
 k1, k2, k3, k4 = st.columns(4)
-k1.metric("선택 조건 회수 건수", f"{total_n:,}건", f"전체 대비 {total_n / len(df_raw) * 100:.1f}%")
-k2.metric("1등급 (최고위해)", f"{g1_n:,}건", f"비중 {g1_n / total_n * 100:.1f}%", delta_color="inverse")
-k3.metric("미생물 + 이물 합계", f"{hygiene_n:,}건", f"비중 {hygiene_n / total_n * 100:.1f}%")
-k4.metric("최다 위해 사유", top_reason, f"{top_reason_cnt}건 ({top_reason_cnt / total_n * 100:.1f}%)")
+k1.metric("선택 조건 회수 건수", f"{total_n:,}건", f"전체 389건 중 {total_n / len(df_raw) * 100:.1f}%")
+k2.metric("1등급 (최고위해) 건수", f"{g1_n:,}건", f"비중 {g1_n / total_n * 100:.1f}%", delta_color="inverse")
+k3.metric("1등급 최다 원인", g1_top_reason, f"{g1_top_cnt}건 ({g1_top_pct:.1f}%)" if g1_n > 0 else "-")
+k4.metric("위생·이물(미생물+이물) 합계", f"{hygiene_n:,}건", f"비중 {hygiene_n / total_n * 100:.1f}%")
 
-# ---------- 4. 3개 핵심 탭 (중복 없는 1차트 1인사이트) ----------
+# ---------- 4. 3개 파트 (각 파트 = 고유 질문 & 고유 인사이트) ----------
 tab1, tab2, tab3 = st.tabs([
-    "📊 1. 핵심 구조 & 통념 검증",
-    "⏳ 2. 시계열 · 데이터 한계 & 반전",
-    "🔎 3. 세부 품목 · 지역 · 제품 검색",
+    "📊 Part 1. 핵심 질문 검증 (유형별 취약점 · 1등급 주범)",
+    "⏳ Part 2. 데이터의 특징과 반전 (기간 편중 · 결론 보완)",
+    "🛡️ Part 3. 1등급 회수의 사각지대 (추적성 · 제품 조회)",
 ])
 
-# ==================== TAB 1: 기존 핵심 3종 (Seaborn + Matplotlib) ====================
+# ==================== PART 1: Q1 & Q2 직접 해답 (Seaborn + Matplotlib) ====================
 with tab1:
-    st.subheader("① 식품 유형별 위해 요인 구조 (유형 내 비중 % 히트맵)")
+    st.subheader("Q1. 식품 유형마다 자주 발생하는 회수 원인이 다른가?")
     top_types_hm = df["PRDLST_TYPE_CLEAN"].value_counts().head(7).index.tolist()
     df_hm = df[df["PRDLST_TYPE_CLEAN"].isin(top_types_hm)]
 
@@ -229,7 +210,7 @@ with tab1:
             columns=ct_pct.columns,
         )
 
-        fig_hm, ax_hm = plt.subplots(figsize=(11, 4.8))
+        fig_hm, ax_hm = plt.subplots(figsize=(11, 4.7))
         sns.heatmap(
             ct_pct,
             annot=annot_df,
@@ -250,10 +231,10 @@ with tab1:
         plt.close(fig_hm)
 
     st.divider()
+    st.subheader("Q2. 실제로 위생 불량이 가장 위험한 1등급 회수의 주요 사유일까?")
     c1, c2 = st.columns([1.15, 1])
 
     with c1:
-        st.subheader("② 회수 등급별 사유 비중 (%)")
         df_g = df[df["GRADE_CLEAN"].isin(["1등급", "2등급", "3등급"])]
         if not df_g.empty:
             ct_g = pd.crosstab(df_g["GRADE_CLEAN"], df_g["REASON_CAT"], normalize="index") * 100
@@ -280,6 +261,7 @@ with tab1:
             ax_g.invert_yaxis()
             ax_g.set_xlim(0, 100)
             ax_g.set_xlabel("비중 (%)", fontsize=10)
+            ax_g.set_title("회수 등급별 사유 비중 (%)", fontsize=11.5, fontweight="bold", pad=10)
             ax_g.spines["top"].set_visible(False)
             ax_g.spines["right"].set_visible(False)
             ax_g.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=3, frameon=False, fontsize=8.5)
@@ -290,17 +272,16 @@ with tab1:
             st.info("1~3등급 데이터가 필터에 포함되어 있지 않습니다.")
 
     with c2:
-        st.subheader("③ 1등급(최고위해) 회수 원인 순위")
-        df_g1 = df[df["GRADE_CLEAN"] == "1등급"]
-        if not df_g1.empty:
-            g1_cnt = df_g1["REASON_CAT"].value_counts()
+        if not df_g1_all.empty:
+            g1_cnt = df_g1_all["REASON_CAT"].value_counts()
             fig_g1, ax_g1 = plt.subplots(figsize=(6.6, 4.2))
             bars = ax_g1.barh(g1_cnt.index[::-1], g1_cnt.values[::-1], color="#C95A5A", height=0.6)
             for bar, v in zip(bars, g1_cnt.values[::-1]):
-                pct = v / len(df_g1) * 100
+                pct = v / len(df_g1_all) * 100
                 ax_g1.text(v + max(g1_cnt.values) * 0.02, bar.get_y() + bar.get_height() / 2, f"{v}건 ({pct:.1f}%)", va="center", fontsize=9.5, fontweight="bold")
             ax_g1.set_xlim(0, g1_cnt.max() * 1.32)
-            ax_g1.set_xlabel(f"1등급 회수 건수 (총 {len(df_g1)}건)", fontsize=10)
+            ax_g1.set_xlabel("1등급 회수 건수 (건)", fontsize=10)
+            ax_g1.set_title(f"1등급(최고위해) 회수 원인 순위 (총 {len(df_g1_all)}건)", fontsize=11.5, fontweight="bold", pad=10)
             ax_g1.spines["top"].set_visible(False)
             ax_g1.spines["right"].set_visible(False)
             fig_g1.tight_layout()
@@ -309,15 +290,25 @@ with tab1:
         else:
             st.info("현재 필터에 1등급 데이터가 없습니다.")
 
-# ==================== TAB 2: 시계열 · 데이터 한계 & 반전 ====================
+    # Part 1 동적 인사이트 요약
+    g1_micro_pct = (df_g1_all["REASON_CAT"] == "미생물·식중독균").mean() * 100 if g1_n > 0 else 0.0
+    g1_foreign_pct = (df_g1_all["REASON_CAT"] == "이물 혼입").mean() * 100 if g1_n > 0 else 0.0
+    st.info(
+        f"**💡 Part 1 핵심 인사이트 (주 결론):** "
+        f"① **유형별 취약점 분리** — 농산물(잔류농약), 축산물(미생물), 건강기능식품(품질·함량), 주류·용기(화학적 위해) 등 식품 유형마다 사고 원인이 확연히 다릅니다. "
+        f"② **1등급 통념의 반전** — 현재 선택 조건 기준 1등급({g1_n}건)의 최다 원인은 **{g1_top_reason}({g1_top_cnt}건, {g1_top_pct:.1f}%)**이며, "
+        f"뉴스에 자주 등장하는 미생물({g1_micro_pct:.1f}%)·이물 혼입({g1_foreign_pct:.1f}%)은 주로 2~3등급에 집중됩니다."
+    )
+
+# ==================== PART 2: 기간 편중 검증 & 반전 ====================
 with tab2:
-    st.caption("기간 편중과 단기·장기 반전을 정확히 비교하기 위해 상단 두 차트는 **전체 연도(2013~2026)** 기준으로 표시됩니다.")
+    st.subheader("Part 1의 결론은 기간 편중 앞에서도 그대로일까?")
+    st.caption("단기(2025~2026)와 장기(2013~2024)의 구조 차이를 비교하기 위해 이 탭의 차트는 **전체 연도(2013~2026)** 기준으로 표시됩니다.")
 
     if not df_all_years.empty:
         t2_left, t2_right = st.columns([1.05, 1])
 
         with t2_left:
-            st.subheader("① 연도별 공고 건수 (최근 2년 편중)")
             year_counts = df_all_years["YEAR"].value_counts().sort_index()
             total_yr = int(year_counts.sum())
             bar_colors = ["#D9534F" if y >= 2025 else "#B0B8C1" for y in year_counts.index]
@@ -335,6 +326,7 @@ with tab2:
                     fontsize=7.8,
                     fontweight="bold",
                 )
+            ax_yr.set_title(f"연도별 회수·판매중지 공고 건수 (총 {total_yr:,}건)", fontsize=11.5, fontweight="bold", pad=10)
             ax_yr.set_xlabel("등록 연도 (CRET_DTM)", fontsize=9.5)
             ax_yr.set_ylabel("공고 건수 (건)", fontsize=9.5)
             ax_yr.set_ylim(0, year_counts.max() * 1.25)
@@ -346,7 +338,6 @@ with tab2:
             plt.close(fig_yr)
 
         with t2_right:
-            st.subheader("② 과거 vs 최근 2년 사유 비중 대조 (반전)")
             p_cnt = pd.crosstab(df_all_years["REASON_CAT"], df_all_years["PERIOD_GROUP"])
             p_pct = pd.crosstab(df_all_years["REASON_CAT"], df_all_years["PERIOD_GROUP"], normalize="columns") * 100
             periods = [p for p in ["과거 (2013~2024)", "최근 2년 (2025~2026)"] if p in p_pct.columns]
@@ -375,48 +366,35 @@ with tab2:
                         "과거 (2013~2024)": "#B0B8C1",
                         "최근 2년 (2025~2026)": "#D9534F",
                     },
+                    title="과거(2013~2024) vs 최근 2년(2025~2026) 사유 비중 대조",
                 )
                 fig_comp.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
                 fig_comp.update_layout(
-                    height=405,
+                    height=410,
                     xaxis_title="",
                     yaxis=dict(title="기간 내 비중 (%)", range=[0, comp_df["비중(%)"].max() * 1.25]),
                     xaxis=dict(tickangle=-25),
-                    legend=dict(orientation="h", y=1.12, xanchor="right", x=1, title=""),
-                    margin=dict(l=10, r=10, t=25, b=10),
+                    legend=dict(orientation="h", y=1.08, xanchor="right", x=1, title=""),
+                    margin=dict(l=10, r=10, t=50, b=10),
                 )
                 st.plotly_chart(fig_comp, use_container_width=True)
 
+        rec_df = df_all_years[df_all_years["YEAR"] >= 2025]
+        past_df = df_all_years[df_all_years["YEAR"] < 2025]
+        rec_share = len(rec_df) / len(df_all_years) * 100
+        rec_micro_pct = (rec_df["REASON_CAT"] == "미생물·식중독균").mean() * 100 if len(rec_df) else 0.0
+        rec_for_pct = (rec_df["REASON_CAT"] == "이물 혼입").mean() * 100 if len(rec_df) else 0.0
+        past_ill_pct = (past_df["REASON_CAT"] == "무등록·불법원료").mean() * 100 if len(past_df) else 0.0
+
         st.success(
-            "**📌 데이터 특징에 따른 수정된 결론:** "
-            "전체 누적에서는 1등급 주범인 **무등록·불법원료**가 부각되지만(과거 39.8%), 최근 2년(전체 공고의 72.2%)만 보면 **미생물(24.2%)·이물 혼입(17.8%)이 42.0%**로 급증했습니다. "
-            "따라서 **최근 급증한 위생·이물 관리에 집중하는 동시에, 장기적 1등급 원인인 무허가 제조를 차단하는 제도적 보완이 병행**되어야 합니다."
+            f"**💡 Part 2 인사이트 (데이터 특징에 따른 결론 보완):** "
+            f"전체 공고의 **{rec_share:.1f}%({len(rec_df)}건)**가 최근 2년(2025~2026)에 몰려 있습니다. "
+            f"과거(2013~2024)에는 **무등록·불법원료({past_ill_pct:.1f}%)**가 가장 컸지만, 최근 2년만 보면 **미생물({rec_micro_pct:.1f}%)·이물 혼입({rec_for_pct:.1f}%)이 합계 {rec_micro_pct + rec_for_pct:.1f}%**로 급증했습니다. "
+            f"즉 **단기 체감 빈도는 위생·이물, 장기 치명 위험(1등급)은 무허가 제조**이므로 두 영역의 관리가 병행되어야 합니다."
         )
 
-    st.divider()
-    st.subheader("③ 월별 계절성 검증: '여름철 식중독' 통념 확인")
-    months = list(range(1, 13))
-    m_all = df.groupby("MONTH").size().reindex(months, fill_value=0)
-    m_micro = df[df["REASON_CAT"] == "미생물·식중독균"].groupby("MONTH").size().reindex(months, fill_value=0)
-    m_illegal = df[df["REASON_CAT"] == "무등록·불법원료"].groupby("MONTH").size().reindex(months, fill_value=0)
-    m_foreign = df[df["REASON_CAT"] == "이물 혼입"].groupby("MONTH").size().reindex(months, fill_value=0)
-
-    month_labels = [f"{m}월" for m in months]
-    fig_month = go.Figure()
-    fig_month.add_trace(go.Bar(x=month_labels, y=m_all.values, name="전체 회수", marker_color="rgba(180, 190, 200, 0.4)"))
-    fig_month.add_trace(go.Scatter(x=month_labels, y=m_micro.values, name="미생물·식중독균", mode="lines+markers", line=dict(color="#FF7F0E", width=3)))
-    fig_month.add_trace(go.Scatter(x=month_labels, y=m_illegal.values, name="무등록·불법원료", mode="lines+markers", line=dict(color="#D9534F", width=3)))
-    fig_month.add_trace(go.Scatter(x=month_labels, y=m_foreign.values, name="이물 혼입", mode="lines+markers", line=dict(color="#59A14F", width=2, dash="dot")))
-    fig_month.update_layout(
-        height=330,
-        xaxis_title="공고 등록 월 (1~12월)",
-        yaxis_title="회수 건수 (건)",
-        legend=dict(orientation="h", y=1.12, xanchor="right", x=1),
-        margin=dict(l=10, r=10, t=25, b=10),
-    )
-    st.plotly_chart(fig_month, use_container_width=True)
-
-    with st.expander(f"📝 데이터 한계점 참고: 비정형 서술형 회수사유 원문 예시 (총 {df_raw['RTRVLPRVNS'].nunique()}종 → 7대 범주 정제)"):
+    with st.expander(f"📝 데이터 한계점 2 참고: 비정형 서술형 회수사유 원문 (총 {df_raw['RTRVLPRVNS'].nunique()}종 → 7대 범주 정제)"):
+        st.caption("원본 `RTRVLPRVNS` 컬럼은 표준 코드가 아닌 자유 서술형 텍스트로 기록되어 있어 키워드 기반 범주화가 필수적입니다.")
         sample_raw = (
             df_raw[["PRDTNM", "RTRVLPRVNS", "REASON_CAT", "GRADE_CLEAN"]]
             .drop_duplicates(subset=["RTRVLPRVNS"])
@@ -425,61 +403,128 @@ with tab2:
         )
         st.dataframe(sample_raw, use_container_width=True, hide_index=True)
 
-# ==================== TAB 3: 세부 품목 · 지역 · 제품 검색 ====================
+# ==================== PART 3: 1등급 사후 회수의 사각지대 & 제품 조회 ====================
 with tab3:
-    st.subheader("① 식품 유형 → 122개 세부 품목 계층형 트리맵 (클릭하여 확대 탐색)")
-    st.caption("사각형 크기는 **회수 건수**, 붉은색이 진할수록 해당 세부 품목의 **1등급 비중(%)**이 높습니다.")
+    st.subheader("왜 1등급(무허가 제조)은 사후 회수보다 '사전 차단 규제'가 필수적인가?")
 
-    tree_df = (
-        df.groupby(["PRDLST_TYPE_CLEAN", "PRDLST_CD_NM"], as_index=False)
-        .agg(건수=("PRDTNM", "count"), 일등급건수=("GRADE_CLEAN", lambda s: (s == "1등급").sum()))
-    )
-    tree_df["1등급 비중(%)"] = (tree_df["일등급건수"] / tree_df["건수"] * 100).round(1)
+    p3_left, p3_right = st.columns([1.15, 1])
 
-    fig_tree = px.treemap(
-        tree_df,
-        path=[px.Constant("전체 식품 회수"), "PRDLST_TYPE_CLEAN", "PRDLST_CD_NM"],
-        values="건수",
-        color="1등급 비중(%)",
-        color_continuous_scale="YlOrRd",
-        range_color=[0, 100],
-        hover_data={"건수": True, "일등급건수": True, "1등급 비중(%)": ":.1f"},
+    with p3_left:
+        sub_g = df[df["GRADE_CLEAN"].isin(["1등급", "2등급", "3등급"])]
+        t_rows = []
+        for g in ["1등급", "2등급", "3등급"]:
+            sg = sub_g[sub_g["GRADE_CLEAN"] == g]
+            if not sg.empty:
+                for label, col_name in [
+                    ("인허가번호", "HAS_LCNS"),
+                    ("품목보고번호", "HAS_REPORT"),
+                    ("바코드(POS)", "HAS_BRCD"),
+                    ("3종 모두 보유", "HAS_ALL_3"),
+                ]:
+                    t_rows.append({
+                        "회수등급": g,
+                        "추적 식별 항목": label,
+                        "보유율(%)": round(sg[col_name].mean() * 100, 1),
+                        "보유건수": int(sg[col_name].sum()),
+                        "전체건수": len(sg),
+                    })
+
+        if t_rows:
+            t_df = pd.DataFrame(t_rows)
+            fig_trace = px.bar(
+                t_df,
+                x="추적 식별 항목",
+                y="보유율(%)",
+                color="회수등급",
+                barmode="group",
+                text="보유율(%)",
+                hover_data={"보유건수": True, "전체건수": True, "보유율(%)": ":.1f"},
+                color_discrete_map={"1등급": "#D94848", "2등급": "#F28E2B", "3등급": "#4E79A7"},
+                category_orders={"회수등급": ["1등급", "2등급", "3등급"]},
+                title="① 회수 등급별 추적·식별 정보 보유율 비교 (%)",
+            )
+            fig_trace.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
+            fig_trace.update_layout(
+                height=390,
+                xaxis_title="",
+                yaxis=dict(title="보유율 (%)", range=[0, 112]),
+                legend=dict(orientation="h", y=1.08, xanchor="right", x=1, title=""),
+                margin=dict(l=10, r=10, t=50, b=10),
+            )
+            st.plotly_chart(fig_trace, use_container_width=True)
+        else:
+            st.info("1~3등급 데이터가 필터에 포함되어 있지 않습니다.")
+
+    with p3_right:
+        comp_counts = df["BSSHNM"].value_counts()
+        df_c = df.copy()
+        df_c["COMP_CNT"] = df_c["BSSHNM"].map(comp_counts)
+        df_c["적발규모"] = pd.cut(
+            df_c["COMP_CNT"],
+            bins=[0, 1, 2, 10000],
+            labels=["1회 적발 업체", "2회 적발 업체", "3회 이상 다발 업체"],
+        )
+        b_df = (
+            df_c.groupby("적발규모", observed=False)
+            .agg(
+                업체수=("BSSHNM", "nunique"),
+                총회수건수=("PRDTNM", "count"),
+                일등급건수=("GRADE_CLEAN", lambda s: int((s == "1등급").sum())),
+            )
+            .reset_index()
+        )
+        b_df = b_df[b_df["총회수건수"] > 0].copy()
+
+        if not b_df.empty:
+            b_df["1등급 비중(%)"] = (b_df["일등급건수"] / b_df["총회수건수"] * 100).round(1)
+            b_df["전체 1등급 점유율(%)"] = (
+                (b_df["일등급건수"] / g1_n * 100).round(1) if g1_n > 0 else 0.0
+            )
+            b_df["라벨"] = b_df.apply(lambda r: f"{r['1등급 비중(%)']:.1f}%<br>({r['일등급건수']}/{r['총회수건수']}건)", axis=1)
+
+            fig_bucket = px.bar(
+                b_df,
+                x="적발규모",
+                y="1등급 비중(%)",
+                text="라벨",
+                color="1등급 비중(%)",
+                color_continuous_scale="Reds",
+                range_color=[0, 100],
+                hover_data={"업체수": True, "총회수건수": True, "일등급건수": True, "전체 1등급 점유율(%)": ":.1f"},
+                title="② 업체 적발 규모별 1등급 비중 (%)",
+            )
+            fig_bucket.update_traces(textposition="outside")
+            fig_bucket.update_layout(
+                height=390,
+                xaxis_title="",
+                yaxis=dict(title="해당 그룹 내 1등급 비중 (%)", range=[0, 108]),
+                coloraxis_showscale=False,
+                margin=dict(l=10, r=10, t=50, b=10),
+            )
+            st.plotly_chart(fig_bucket, use_container_width=True)
+
+    # Part 3 동적 인사이트 요약
+    g1_all3_pct = df_g1_all["HAS_ALL_3"].mean() * 100 if g1_n > 0 else 0.0
+    g3_sub = df[df["GRADE_CLEAN"] == "3등급"]
+    g3_all3_pct = g3_sub["HAS_ALL_3"].mean() * 100 if len(g3_sub) > 0 else 0.0
+    multi_row = b_df[b_df["적발규모"] == "3회 이상 다발 업체"]
+    if not multi_row.empty and g1_n > 0:
+        m_comps = int(multi_row["업체수"].iloc[0])
+        m_g1_share = float(multi_row["전체 1등급 점유율(%)"].iloc[0])
+        m_g1_rate = float(multi_row["1등급 비중(%)"].iloc[0])
+        multi_msg = f"또한 3회 이상 다발 적발된 소수 **{m_comps}개 업체**가 전체 1등급의 **{m_g1_share:.1f}%**를 차지(1등급 비중 **{m_g1_rate:.1f}%**)합니다."
+    else:
+        multi_msg = ""
+
+    st.warning(
+        f"**💡 Part 3 인사이트 (정책 제언 근거):** "
+        f"가장 위험한 **1등급**일수록 인허가·품목보고·바코드 3종을 모두 갖춘 비율이 **{g1_all3_pct:.1f}%**(3등급 **{g3_all3_pct:.1f}%**)로 극히 낮아 유통망 POS 차단 등 사후 추적이 어렵습니다. "
+        f"{multi_msg} 따라서 사후 회수에 의존하기보다 **무허가 제조를 사전에 차단하는 강력한 규제와 점검 체계**가 필수적입니다."
     )
-    fig_tree.update_traces(textinfo="label+value")
-    fig_tree.update_layout(height=450, margin=dict(l=10, r=10, t=15, b=10))
-    st.plotly_chart(fig_tree, use_container_width=True)
 
     st.divider()
-    st.subheader("② 시/도별 회수 건수 및 1등급 비중")
-    reg_df = (
-        df.groupby("REGION", as_index=False)
-        .agg(건수=("PRDTNM", "count"), 일등급건수=("GRADE_CLEAN", lambda s: (s == "1등급").sum()))
-        .sort_values("건수", ascending=False)
-    )
-    reg_df["1등급 비중(%)"] = (reg_df["일등급건수"] / reg_df["건수"] * 100).round(1)
-
-    fig_reg = px.bar(
-        reg_df,
-        x="REGION",
-        y="건수",
-        color="1등급 비중(%)",
-        color_continuous_scale="Reds",
-        range_color=[0, 100],
-        text="건수",
-        hover_data={"일등급건수": True, "1등급 비중(%)": ":.1f"},
-        labels={"REGION": "소재지 권역", "건수": "회수 건수 (건)"},
-    )
-    fig_reg.update_traces(textposition="outside")
-    fig_reg.update_layout(
-        height=350,
-        yaxis=dict(range=[0, reg_df["건수"].max() * 1.18]),
-        margin=dict(l=10, r=10, t=15, b=10),
-    )
-    st.plotly_chart(fig_reg, use_container_width=True)
-
-    st.divider()
-    st.subheader("③ 회수 제품 실시간 검색 및 상세 조회")
-    search_q = st.text_input("검색어 입력 (제품명, 업체명, 회수 사유, 세부 품목명)", placeholder="예: 두부, 쇳가루, 농약, 무등록")
+    st.subheader("🔎 회수 제품 실시간 검색 및 원문 · 이미지 확인")
+    search_q = st.text_input("검색어 입력 (제품명, 업체명, 회수 사유, 세부 품목명)", placeholder="예: 두부, 비타필, 쇳가루, 농약, 무등록")
 
     df_search = df.copy()
     if search_q.strip():
@@ -503,7 +548,7 @@ with tab3:
         "REASON_CAT": "분류범주",
         "RTRVLPRVNS": "회수사유 원문",
         "BSSHNM": "업체명",
-        "REGION": "지역",
+        "LCNS_STATUS": "인허가",
     }
     table_df = df_search[list(display_cols.keys())].rename(columns=display_cols).copy()
     table_df["등록일시"] = table_df["등록일시"].astype(str).str.slice(0, 10)
@@ -514,7 +559,7 @@ with tab3:
     st.download_button("📥 검색 결과 CSV 다운로드", data=csv_bytes, file_name="filtered_I0490_recall.csv", mime="text/csv")
 
     if not df_search.empty:
-        with st.expander("🖼️ 개별 회수 제품 상세 정보 & 식약처 이미지 보기"):
+        with st.expander("🖼️ 개별 회수 제품 상세 정보 & 식약처 제품 이미지 보기"):
             selected_idx = st.selectbox(
                 "제품 선택",
                 options=df_search.index.tolist(),
@@ -527,14 +572,14 @@ with tab3:
                 st.markdown(f"**회수 등급 / 범주:** `{row['GRADE_CLEAN']}` · `{row['REASON_CAT']}`")
                 st.markdown(f"**회수 사유 원문:** {row['RTRVLPRVNS']}")
                 st.markdown(f"**업체명 / 소재지:** {row['BSSHNM']} ({row['ADDR']})")
-                st.markdown(f"**소비기한 / 포장단위:** {row['DISTBTMLMT']} / {row['FRMLCUNIT']}")
-                st.markdown(f"**회수 방법:** {row['RTRVLPLANDOC_RTRVLMTHD']}")
+                st.markdown(f"**추적 식별 정보:** 인허가 `{row['LCNS_STATUS']}` · 품목보고 `{'보유' if row['HAS_REPORT'] else '미보유'}` · 바코드 `{'보유' if row['HAS_BRCD'] else '미보유'}`")
+                st.markdown(f"**소비기한 / 회수 방법:** {row['DISTBTMLMT']} / {row['RTRVLPLANDOC_RTRVLMTHD']}")
             with d2:
                 if row["FIRST_IMG"]:
                     try:
                         st.image(row["FIRST_IMG"], caption="식약처 등록 제품 이미지", use_container_width=True)
                     except Exception:
                         st.info("이미지를 직접 표시하지 못했습니다.")
-                    st.link_button("🔗 원본 이미지 열기", row["FIRST_IMG"])
+                    st.link_button("🔗 식약처 원본 이미지 열기", row["FIRST_IMG"])
                 else:
                     st.info("등록된 제품 이미지가 없습니다.")
