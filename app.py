@@ -93,7 +93,7 @@ def load_data() -> pd.DataFrame:
     df["CRET_DT"] = pd.to_datetime(df["CRET_DTM"], errors="coerce")
     df["YEAR"] = df["CRET_DT"].dt.year
     df["PERIOD_GROUP"] = df["YEAR"].apply(
-        lambda y: "최근 2년 (2025~2026)" if y >= 2025 else "과거 (2013~2024)"
+        lambda y: "최근 2년 (2025-2026)" if y >= 2025 else "과거 (2013-2024)"
     )
     df["PRDLST_TYPE_CLEAN"] = df["PRDLST_TYPE"].fillna("미분류(무등록 등)")
     df["GRADE_CLEAN"] = df["RTRVL_GRDCD_NM"].fillna("등급미상")
@@ -112,34 +112,44 @@ def load_data() -> pd.DataFrame:
 df_raw = load_data()
 
 # ---------- 2. 사이드바 전역 필터 ----------
-st.sidebar.title("🎛️ 분석 필터")
-st.sidebar.caption("출처: 식약처 식품안전나라 Open API (`I0490.csv`, 총 389건)")
+st.sidebar.title("분석 필터")
+st.sidebar.caption("출처: 식약처 식품안전나라 Open API (I0490.csv, 총 389건)")
+
+st.sidebar.info(
+    "필터 적용 범위 안내\n\n"
+    "1. 공고 기간 선택: 상단 KPI, Part 1 차트 3종, Part 3 차트 2종 및 제품 검색에 반영됩니다. "
+    "(Part 2는 기간 비교를 위해 전체 연도 고정)\n\n"
+    "2. 회수 등급 · 식품 유형 · 위해 사유: 상단 KPI와 Part 1, 2, 3의 모든 차트 및 제품 검색에 반영됩니다."
+)
 
 min_year, max_year = int(df_raw["YEAR"].min()), int(df_raw["YEAR"].max())
 
 period_mode = st.sidebar.radio(
-    "공고 기간 선택",
-    ["전체 기간 (2013~2026)", "최근 2년 집중 (2025~2026)", "과거 기간 (2013~2024)", "직접 설정"],
+    "공고 기간 선택 (적용: KPI, Part 1, Part 3)",
+    ["전체 기간 (2013-2026)", "최근 2년 집중 (2025-2026)", "과거 기간 (2013-2024)", "직접 설정"],
     index=0,
 )
 
-if period_mode == "전체 기간 (2013~2026)":
+if period_mode == "전체 기간 (2013-2026)":
     year_range = (min_year, max_year)
-elif period_mode == "최근 2년 집중 (2025~2026)":
+elif period_mode == "최근 2년 집중 (2025-2026)":
     year_range = (2025, max_year)
-elif period_mode == "과거 기간 (2013~2024)":
+elif period_mode == "과거 기간 (2013-2024)":
     year_range = (min_year, 2024)
 else:
     year_range = st.sidebar.slider("연도 범위", min_year, max_year, (min_year, max_year))
 
+st.sidebar.divider()
+st.sidebar.caption("아래 3개 항목은 Part 1, 2, 3 모든 차트에 반영됩니다.")
+
 available_grades = [g for g in GRADE_ORDER if g in df_raw["GRADE_CLEAN"].unique()]
-selected_grades = st.sidebar.multiselect("회수 등급", available_grades, default=available_grades)
+selected_grades = st.sidebar.multiselect("회수 등급 (전체 탭 반영)", available_grades, default=available_grades)
 
 available_types = df_raw["PRDLST_TYPE_CLEAN"].value_counts().index.tolist()
-selected_types = st.sidebar.multiselect("식품 유형", available_types, default=available_types)
+selected_types = st.sidebar.multiselect("식품 유형 (전체 탭 반영)", available_types, default=available_types)
 
 available_reasons = [r for r in REASON_ORDER if r in df_raw["REASON_CAT"].unique()]
-selected_reasons = st.sidebar.multiselect("위해 사유 범주", available_reasons, default=available_reasons)
+selected_reasons = st.sidebar.multiselect("위해 사유 범주 (전체 탭 반영)", available_reasons, default=available_reasons)
 
 df_all_years = df_raw[
     df_raw["GRADE_CLEAN"].isin(selected_grades)
@@ -149,13 +159,11 @@ df_all_years = df_raw[
 
 df = df_all_years[df_all_years["YEAR"].between(year_range[0], year_range[1])].copy()
 
-# ---------- 3. 헤더 · 핵심 질문 앵커 · KPI ----------
-st.title("🔍 뉴스 속 위생 불량, 가장 위험한 식품 사고일까?")
-st.markdown(
-    """
-    **핵심 질문 ①** 식품 유형마다 자주 발생하는 회수 원인이 다른가?  | 
-    **핵심 질문 ②** 실제로 이물·식중독균이 가장 치명적인 **1등급 회수**의 주요 사유일까?
-    """
+# ---------- 3. 헤더 · 핵심 질문 · KPI ----------
+st.title("뉴스 속 위생 불량, 가장 위험한 식품 사고일까?")
+st.write(
+    "핵심 질문 1: 식품 유형마다 자주 발생하는 회수 원인이 다른가?  |  "
+    "핵심 질문 2: 실제로 이물·식중독균이 가장 치명적인 1등급 회수의 주요 사유일까?"
 )
 
 if df.empty:
@@ -176,15 +184,16 @@ k2.metric("1등급 (최고위해) 건수", f"{g1_n:,}건", f"비중 {g1_n / tota
 k3.metric("1등급 최다 원인", g1_top_reason, f"{g1_top_cnt}건 ({g1_top_pct:.1f}%)" if g1_n > 0 else "-")
 k4.metric("위생·이물(미생물+이물) 합계", f"{hygiene_n:,}건", f"비중 {hygiene_n / total_n * 100:.1f}%")
 
-# ---------- 4. 3개 파트 (각 파트 = 고유 질문 & 고유 인사이트) ----------
+# ---------- 4. 3개 파트 ----------
 tab1, tab2, tab3 = st.tabs([
-    "📊 Part 1. 핵심 질문 검증 (유형별 취약점 · 1등급 주범)",
-    "⏳ Part 2. 데이터의 특징과 반전 (기간 편중 · 결론 보완)",
-    "🛡️ Part 3. 1등급 회수의 사각지대 (추적성 · 제품 조회)",
+    "Part 1. 핵심 질문 검증 (유형별 취약점 · 1등급 주범)",
+    "Part 2. 데이터의 특징과 반전 (기간 편중 · 결론 보완)",
+    "Part 3. 1등급 회수의 사각지대 (추적성 · 제품 조회)",
 ])
 
 # ==================== PART 1: Q1 & Q2 직접 해답 (Seaborn + Matplotlib) ====================
 with tab1:
+    st.caption(f"현재 적용된 필터: {year_range[0]}-{year_range[1]}년 / 좌측 전체 필터 연동")
     st.subheader("Q1. 식품 유형마다 자주 발생하는 회수 원인이 다른가?")
     top_types_hm = df["PRDLST_TYPE_CLEAN"].value_counts().head(7).index.tolist()
     df_hm = df[df["PRDLST_TYPE_CLEAN"].isin(top_types_hm)]
@@ -269,7 +278,7 @@ with tab1:
             st.pyplot(fig_g)
             plt.close(fig_g)
         else:
-            st.info("1~3등급 데이터가 필터에 포함되어 있지 않습니다.")
+            st.info("1-3등급 데이터가 필터에 포함되어 있지 않습니다.")
 
     with c2:
         if not df_g1_all.empty:
@@ -290,20 +299,19 @@ with tab1:
         else:
             st.info("현재 필터에 1등급 데이터가 없습니다.")
 
-    # Part 1 동적 인사이트 요약
     g1_micro_pct = (df_g1_all["REASON_CAT"] == "미생물·식중독균").mean() * 100 if g1_n > 0 else 0.0
     g1_foreign_pct = (df_g1_all["REASON_CAT"] == "이물 혼입").mean() * 100 if g1_n > 0 else 0.0
     st.info(
-        f"**💡 Part 1 핵심 인사이트 (주 결론):** "
-        f"① **유형별 취약점 분리** — 농산물(잔류농약), 축산물(미생물), 건강기능식품(품질·함량), 주류·용기(화학적 위해) 등 식품 유형마다 사고 원인이 확연히 다릅니다. "
-        f"② **1등급 통념의 반전** — 현재 선택 조건 기준 1등급({g1_n}건)의 최다 원인은 **{g1_top_reason}({g1_top_cnt}건, {g1_top_pct:.1f}%)**이며, "
-        f"뉴스에 자주 등장하는 미생물({g1_micro_pct:.1f}%)·이물 혼입({g1_foreign_pct:.1f}%)은 주로 2~3등급에 집중됩니다."
+        f"Part 1 결론: 농산물(잔류농약), 축산물(미생물), 건강기능식품(품질·함량), 주류 및 용기(화학적 위해) 등 "
+        f"식품 유형마다 주로 발생하는 회수 원인이 뚜렷하게 다릅니다. "
+        f"또한 현재 선택 조건 기준 1등급({g1_n}건)의 최다 원인은 {g1_top_reason}({g1_top_cnt}건, {g1_top_pct:.1f}%)이며, "
+        f"뉴스에 자주 나오는 미생물({g1_micro_pct:.1f}%)과 이물 혼입({g1_foreign_pct:.1f}%)은 주로 2-3등급에 집중되어 있습니다."
     )
 
 # ==================== PART 2: 기간 편중 검증 & 반전 ====================
 with tab2:
+    st.caption("현재 적용된 필터: 연도 고정(2013-2026년 전체 비교) / 좌측 회수 등급·식품 유형·위해 사유 필터 연동")
     st.subheader("Part 1의 결론은 기간 편중 앞에서도 그대로일까?")
-    st.caption("단기(2025~2026)와 장기(2013~2024)의 구조 차이를 비교하기 위해 이 탭의 차트는 **전체 연도(2013~2026)** 기준으로 표시됩니다.")
 
     if not df_all_years.empty:
         t2_left, t2_right = st.columns([1.05, 1])
@@ -340,7 +348,7 @@ with tab2:
         with t2_right:
             p_cnt = pd.crosstab(df_all_years["REASON_CAT"], df_all_years["PERIOD_GROUP"])
             p_pct = pd.crosstab(df_all_years["REASON_CAT"], df_all_years["PERIOD_GROUP"], normalize="columns") * 100
-            periods = [p for p in ["과거 (2013~2024)", "최근 2년 (2025~2026)"] if p in p_pct.columns]
+            periods = [p for p in ["과거 (2013-2024)", "최근 2년 (2025-2026)"] if p in p_pct.columns]
 
             rows = []
             for r in [x for x in REASON_ORDER if x in p_pct.index and x != "기타"]:
@@ -363,10 +371,10 @@ with tab2:
                     text="비중(%)",
                     hover_data={"건수": True, "비중(%)": ":.1f"},
                     color_discrete_map={
-                        "과거 (2013~2024)": "#B0B8C1",
-                        "최근 2년 (2025~2026)": "#D9534F",
+                        "과거 (2013-2024)": "#B0B8C1",
+                        "최근 2년 (2025-2026)": "#D9534F",
                     },
-                    title="과거(2013~2024) vs 최근 2년(2025~2026) 사유 비중 대조",
+                    title="과거(2013-2024) vs 최근 2년(2025-2026) 사유 비중 대조",
                 )
                 fig_comp.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
                 fig_comp.update_layout(
@@ -387,14 +395,14 @@ with tab2:
         past_ill_pct = (past_df["REASON_CAT"] == "무등록·불법원료").mean() * 100 if len(past_df) else 0.0
 
         st.success(
-            f"**💡 Part 2 인사이트 (데이터 특징에 따른 결론 보완):** "
-            f"전체 공고의 **{rec_share:.1f}%({len(rec_df)}건)**가 최근 2년(2025~2026)에 몰려 있습니다. "
-            f"과거(2013~2024)에는 **무등록·불법원료({past_ill_pct:.1f}%)**가 가장 컸지만, 최근 2년만 보면 **미생물({rec_micro_pct:.1f}%)·이물 혼입({rec_for_pct:.1f}%)이 합계 {rec_micro_pct + rec_for_pct:.1f}%**로 급증했습니다. "
-            f"즉 **단기 체감 빈도는 위생·이물, 장기 치명 위험(1등급)은 무허가 제조**이므로 두 영역의 관리가 병행되어야 합니다."
+            f"Part 2 결론: 전체 공고의 {rec_share:.1f}%({len(rec_df)}건)가 최근 2년(2025-2026년)에 집중되어 있습니다. "
+            f"과거(2013-2024년)에는 무등록·불법원료({past_ill_pct:.1f}%) 비중이 가장 컸지만, "
+            f"최근 2년만 보면 미생물({rec_micro_pct:.1f}%)과 이물 혼입({rec_for_pct:.1f}%)이 합계 {rec_micro_pct + rec_for_pct:.1f}%로 크게 늘었습니다. "
+            f"단기적으로 자주 발생하는 위생·이물 관리에 집중하는 동시에, 장기적으로 1등급 위해를 일으키는 무허가 제조를 막는 제도적 보완이 함께 이루어져야 합니다."
         )
 
-    with st.expander(f"📝 데이터 한계점 2 참고: 비정형 서술형 회수사유 원문 (총 {df_raw['RTRVLPRVNS'].nunique()}종 → 7대 범주 정제)"):
-        st.caption("원본 `RTRVLPRVNS` 컬럼은 표준 코드가 아닌 자유 서술형 텍스트로 기록되어 있어 키워드 기반 범주화가 필수적입니다.")
+    with st.expander(f"데이터 한계점 참고: 비정형 서술형 회수사유 원문 (총 {df_raw['RTRVLPRVNS'].nunique()}종 -> 7개 범주 정제)"):
+        st.caption("원본 RTRVLPRVNS 컬럼은 표준 코드가 아닌 서술형 텍스트로 기록되어 있어 키워드 기반 범주화가 필요했습니다.")
         sample_raw = (
             df_raw[["PRDTNM", "RTRVLPRVNS", "REASON_CAT", "GRADE_CLEAN"]]
             .drop_duplicates(subset=["RTRVLPRVNS"])
@@ -405,7 +413,8 @@ with tab2:
 
 # ==================== PART 3: 1등급 사후 회수의 사각지대 & 제품 조회 ====================
 with tab3:
-    st.subheader("왜 1등급(무허가 제조)은 사후 회수보다 '사전 차단 규제'가 필수적인가?")
+    st.caption(f"현재 적용된 필터: {year_range[0]}-{year_range[1]}년 / 좌측 전체 필터 연동")
+    st.subheader("왜 1등급(무허가 제조)은 사후 회수보다 사전 차단 규제가 필수적인가?")
 
     p3_left, p3_right = st.columns([1.15, 1])
 
@@ -441,7 +450,7 @@ with tab3:
                 hover_data={"보유건수": True, "전체건수": True, "보유율(%)": ":.1f"},
                 color_discrete_map={"1등급": "#D94848", "2등급": "#F28E2B", "3등급": "#4E79A7"},
                 category_orders={"회수등급": ["1등급", "2등급", "3등급"]},
-                title="① 회수 등급별 추적·식별 정보 보유율 비교 (%)",
+                title="1) 회수 등급별 추적·식별 정보 보유율 비교 (%)",
             )
             fig_trace.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
             fig_trace.update_layout(
@@ -453,7 +462,7 @@ with tab3:
             )
             st.plotly_chart(fig_trace, use_container_width=True)
         else:
-            st.info("1~3등급 데이터가 필터에 포함되어 있지 않습니다.")
+            st.info("1-3등급 데이터가 필터에 포함되어 있지 않습니다.")
 
     with p3_right:
         comp_counts = df["BSSHNM"].value_counts()
@@ -491,7 +500,7 @@ with tab3:
                 color_continuous_scale="Reds",
                 range_color=[0, 100],
                 hover_data={"업체수": True, "총회수건수": True, "일등급건수": True, "전체 1등급 점유율(%)": ":.1f"},
-                title="② 업체 적발 규모별 1등급 비중 (%)",
+                title="2) 업체 적발 규모별 1등급 비중 (%)",
             )
             fig_bucket.update_traces(textposition="outside")
             fig_bucket.update_layout(
@@ -503,7 +512,6 @@ with tab3:
             )
             st.plotly_chart(fig_bucket, use_container_width=True)
 
-    # Part 3 동적 인사이트 요약
     g1_all3_pct = df_g1_all["HAS_ALL_3"].mean() * 100 if g1_n > 0 else 0.0
     g3_sub = df[df["GRADE_CLEAN"] == "3등급"]
     g3_all3_pct = g3_sub["HAS_ALL_3"].mean() * 100 if len(g3_sub) > 0 else 0.0
@@ -512,18 +520,18 @@ with tab3:
         m_comps = int(multi_row["업체수"].iloc[0])
         m_g1_share = float(multi_row["전체 1등급 점유율(%)"].iloc[0])
         m_g1_rate = float(multi_row["1등급 비중(%)"].iloc[0])
-        multi_msg = f"또한 3회 이상 다발 적발된 소수 **{m_comps}개 업체**가 전체 1등급의 **{m_g1_share:.1f}%**를 차지(1등급 비중 **{m_g1_rate:.1f}%**)합니다."
+        multi_msg = f"또한 3회 이상 다발 적발된 소수 {m_comps}개 업체가 전체 1등급의 {m_g1_share:.1f}%를 차지하며, 이들의 1등급 비중은 {m_g1_rate:.1f}%에 달합니다. "
     else:
         multi_msg = ""
 
     st.warning(
-        f"**💡 Part 3 인사이트 (정책 제언 근거):** "
-        f"가장 위험한 **1등급**일수록 인허가·품목보고·바코드 3종을 모두 갖춘 비율이 **{g1_all3_pct:.1f}%**(3등급 **{g3_all3_pct:.1f}%**)로 극히 낮아 유통망 POS 차단 등 사후 추적이 어렵습니다. "
-        f"{multi_msg} 따라서 사후 회수에 의존하기보다 **무허가 제조를 사전에 차단하는 강력한 규제와 점검 체계**가 필수적입니다."
+        f"Part 3 결론: 가장 위험한 1등급일수록 인허가번호, 품목보고번호, 바코드 3종을 모두 갖춘 비율이 "
+        f"{g1_all3_pct:.1f}%(3등급 {g3_all3_pct:.1f}%)로 낮아 유통망 POS 차단이나 사후 추적이 어렵습니다. "
+        f"{multi_msg}따라서 사후 회수에만 의존하기보다 무허가 제조를 사전에 차단하는 규제와 점검 체계가 필요합니다."
     )
 
     st.divider()
-    st.subheader("🔎 회수 제품 실시간 검색 및 원문 · 이미지 확인")
+    st.subheader("회수 제품 실시간 검색 및 원문 · 이미지 확인")
     search_q = st.text_input("검색어 입력 (제품명, 업체명, 회수 사유, 세부 품목명)", placeholder="예: 두부, 비타필, 쇳가루, 농약, 무등록")
 
     df_search = df.copy()
@@ -537,7 +545,7 @@ with tab3:
         )
         df_search = df_search[mask]
 
-    st.caption(f"검색 결과: **{len(df_search):,}건**")
+    st.caption(f"검색 결과: {len(df_search):,}건")
 
     display_cols = {
         "CRET_DTM": "등록일시",
@@ -556,30 +564,30 @@ with tab3:
     st.dataframe(table_df, use_container_width=True, height=300, hide_index=True)
 
     csv_bytes = table_df.to_csv(index=False).encode("utf-8-sig")
-    st.download_button("📥 검색 결과 CSV 다운로드", data=csv_bytes, file_name="filtered_I0490_recall.csv", mime="text/csv")
+    st.download_button("검색 결과 CSV 다운로드", data=csv_bytes, file_name="filtered_I0490_recall.csv", mime="text/csv")
 
     if not df_search.empty:
-        with st.expander("🖼️ 개별 회수 제품 상세 정보 & 식약처 제품 이미지 보기"):
+        with st.expander("개별 회수 제품 상세 정보 및 식약처 제품 이미지 보기"):
             selected_idx = st.selectbox(
                 "제품 선택",
                 options=df_search.index.tolist(),
-                format_func=lambda idx: f"[{df_search.loc[idx, 'GRADE_CLEAN']}] {df_search.loc[idx, 'PRDTNM']} — {df_search.loc[idx, 'BSSHNM']} ({str(df_search.loc[idx, 'CRET_DTM'])[:10]})",
+                format_func=lambda idx: f"[{df_search.loc[idx, 'GRADE_CLEAN']}] {df_search.loc[idx, 'PRDTNM']} - {df_search.loc[idx, 'BSSHNM']} ({str(df_search.loc[idx, 'CRET_DTM'])[:10]})",
             )
             row = df_search.loc[selected_idx]
             d1, d2 = st.columns([1.6, 1])
             with d1:
-                st.markdown(f"**제품명:** {row['PRDTNM']} (`{row['PRDLST_CD_NM']}` / `{row['PRDLST_TYPE_CLEAN']}`)")
-                st.markdown(f"**회수 등급 / 범주:** `{row['GRADE_CLEAN']}` · `{row['REASON_CAT']}`")
-                st.markdown(f"**회수 사유 원문:** {row['RTRVLPRVNS']}")
-                st.markdown(f"**업체명 / 소재지:** {row['BSSHNM']} ({row['ADDR']})")
-                st.markdown(f"**추적 식별 정보:** 인허가 `{row['LCNS_STATUS']}` · 품목보고 `{'보유' if row['HAS_REPORT'] else '미보유'}` · 바코드 `{'보유' if row['HAS_BRCD'] else '미보유'}`")
-                st.markdown(f"**소비기한 / 회수 방법:** {row['DISTBTMLMT']} / {row['RTRVLPLANDOC_RTRVLMTHD']}")
+                st.write(f"제품명: {row['PRDTNM']} ({row['PRDLST_CD_NM']} / {row['PRDLST_TYPE_CLEAN']})")
+                st.write(f"회수 등급 / 범주: {row['GRADE_CLEAN']} / {row['REASON_CAT']}")
+                st.write(f"회수 사유 원문: {row['RTRVLPRVNS']}")
+                st.write(f"업체명 / 소재지: {row['BSSHNM']} ({row['ADDR']})")
+                st.write(f"추적 식별 정보: 인허가 {row['LCNS_STATUS']} / 품목보고 {'보유' if row['HAS_REPORT'] else '미보유'} / 바코드 {'보유' if row['HAS_BRCD'] else '미보유'}")
+                st.write(f"소비기한 / 회수 방법: {row['DISTBTMLMT']} / {row['RTRVLPLANDOC_RTRVLMTHD']}")
             with d2:
                 if row["FIRST_IMG"]:
                     try:
                         st.image(row["FIRST_IMG"], caption="식약처 등록 제품 이미지", use_container_width=True)
                     except Exception:
                         st.info("이미지를 직접 표시하지 못했습니다.")
-                    st.link_button("🔗 식약처 원본 이미지 열기", row["FIRST_IMG"])
+                    st.link_button("식약처 원본 이미지 열기", row["FIRST_IMG"])
                 else:
                     st.info("등록된 제품 이미지가 없습니다.")
