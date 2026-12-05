@@ -19,12 +19,12 @@ st.set_page_config(
 
 # ---------- 0. Matplotlib/Seaborn 한글 폰트 설정 (packages.txt: fonts-nanum) ----------
 def configure_korean_font():
-    nanum_files = glob.glob("/usr/share/fonts/truetype/nanum/*.ttf")
+    nanum_files = glob.glob("/usr/share/fonts/**/*Nanum*.ttf", recursive=True)
     if nanum_files:
         for path in nanum_files:
             fm.fontManager.addfont(path)
-        preferred = "/usr/share/fonts/truetype/nanum/NanumGothic.ttf"
-        target = preferred if os.path.exists(preferred) else nanum_files[0]
+        preferred = [p for p in nanum_files if os.path.basename(p) == "NanumGothic.ttf"]
+        target = preferred[0] if preferred else nanum_files[0]
         plt.rcParams["font.family"] = fm.FontProperties(fname=target).get_name()
         plt.rcParams["axes.unicode_minus"] = False
         return
@@ -90,7 +90,10 @@ def load_data() -> pd.DataFrame:
     base_dir = os.path.dirname(os.path.abspath(__file__))
     csv_path = os.path.join(base_dir, "I0490.csv")
     df = pd.read_csv(csv_path, encoding="utf-8")
-    df["CRET_DT"] = pd.to_datetime(df["CRET_DTM"], errors="coerce")
+    try:
+        df["CRET_DT"] = pd.to_datetime(df["CRET_DTM"], format="mixed", errors="coerce")
+    except TypeError:
+        df["CRET_DT"] = pd.to_datetime(df["CRET_DTM"], errors="coerce")
     df["YEAR"] = df["CRET_DT"].dt.year
     df["PERIOD_GROUP"] = df["YEAR"].apply(
         lambda y: "최근 2년 (2025-2026)" if y >= 2025 else "과거 (2013-2024)"
@@ -302,9 +305,10 @@ with tab1:
     g1_micro_pct = (df_g1_all["REASON_CAT"] == "미생물·식중독균").mean() * 100 if g1_n > 0 else 0.0
     g1_foreign_pct = (df_g1_all["REASON_CAT"] == "이물 혼입").mean() * 100 if g1_n > 0 else 0.0
     st.info(
-        f"Part 1 결론: 농산물(잔류농약), 축산물(미생물), 건강기능식품(품질·함량), 주류 및 용기(화학적 위해) 등 "
+        f"Part 1 결론 ({year_range[0]}년부터 {year_range[1]}년까지의 지표 기준): "
+        f"농산물(잔류농약), 축산물(미생물), 건강기능식품(품질·함량), 주류 및 용기(화학적 위해) 등 "
         f"식품 유형마다 주로 발생하는 회수 원인이 뚜렷하게 다릅니다. "
-        f"또한 현재 선택 조건 기준 1등급({g1_n}건)의 최다 원인은 {g1_top_reason}({g1_top_cnt}건, {g1_top_pct:.1f}%)이며, "
+        f"또한 해당 기간 1등급({g1_n}건)의 최다 원인은 {g1_top_reason}({g1_top_cnt}건, {g1_top_pct:.1f}%)이며, "
         f"뉴스에 자주 나오는 미생물({g1_micro_pct:.1f}%)과 이물 혼입({g1_foreign_pct:.1f}%)은 주로 2-3등급에 집중되어 있습니다."
     )
 
@@ -395,13 +399,14 @@ with tab2:
         past_ill_pct = (past_df["REASON_CAT"] == "무등록·불법원료").mean() * 100 if len(past_df) else 0.0
 
         st.success(
-            f"Part 2 결론: 전체 공고의 {rec_share:.1f}%({len(rec_df)}건)가 최근 2년(2025-2026년)에 집중되어 있습니다. "
+            f"Part 2 결론 (2013년부터 2026년까지의 전체 지표 기준): "
+            f"전체 공고의 {rec_share:.1f}%({len(rec_df)}건)가 최근 2년(2025-2026년)에 집중되어 있습니다. "
             f"과거(2013-2024년)에는 무등록·불법원료({past_ill_pct:.1f}%) 비중이 가장 컸지만, "
             f"최근 2년만 보면 미생물({rec_micro_pct:.1f}%)과 이물 혼입({rec_for_pct:.1f}%)이 합계 {rec_micro_pct + rec_for_pct:.1f}%로 크게 늘었습니다. "
             f"단기적으로 자주 발생하는 위생·이물 관리에 집중하는 동시에, 장기적으로 1등급 위해를 일으키는 무허가 제조를 막는 제도적 보완이 함께 이루어져야 합니다."
         )
 
-    with st.expander(f"데이터 한계점 참고: 비정형 서술형 회수사유 원문 (총 {df_raw['RTRVLPRVNS'].nunique()}종 -> 7개 범주 정제)"):
+    with st.expander(f"비정형 서술형 회수사유 원문 예시 보기 (총 {df_raw['RTRVLPRVNS'].nunique()}종 -> 7개 범주 정제)"):
         st.caption("원본 RTRVLPRVNS 컬럼은 표준 코드가 아닌 서술형 텍스트로 기록되어 있어 키워드 기반 범주화가 필요했습니다.")
         sample_raw = (
             df_raw[["PRDTNM", "RTRVLPRVNS", "REASON_CAT", "GRADE_CLEAN"]]
@@ -471,7 +476,7 @@ with tab3:
         df_c["적발규모"] = pd.cut(
             df_c["COMP_CNT"],
             bins=[0, 1, 2, 10000],
-            labels=["1회 적발 업체", "2회 적발 업체", "3회 이상 다발 업체"],
+            labels=["1건 적발 업체", "2건 적발 업체", "3건 이상 다량 적발 업체"],
         )
         b_df = (
             df_c.groupby("적발규모", observed=False)
@@ -515,17 +520,18 @@ with tab3:
     g1_all3_pct = df_g1_all["HAS_ALL_3"].mean() * 100 if g1_n > 0 else 0.0
     g3_sub = df[df["GRADE_CLEAN"] == "3등급"]
     g3_all3_pct = g3_sub["HAS_ALL_3"].mean() * 100 if len(g3_sub) > 0 else 0.0
-    multi_row = b_df[b_df["적발규모"] == "3회 이상 다발 업체"]
+    multi_row = b_df[b_df["적발규모"] == "3건 이상 다량 적발 업체"]
     if not multi_row.empty and g1_n > 0:
         m_comps = int(multi_row["업체수"].iloc[0])
         m_g1_share = float(multi_row["전체 1등급 점유율(%)"].iloc[0])
         m_g1_rate = float(multi_row["1등급 비중(%)"].iloc[0])
-        multi_msg = f"또한 3회 이상 다발 적발된 소수 {m_comps}개 업체가 전체 1등급의 {m_g1_share:.1f}%를 차지하며, 이들의 1등급 비중은 {m_g1_rate:.1f}%에 달합니다. "
+        multi_msg = f"또한 3건 이상 다량 적발된 소수 {m_comps}개 업체가 전체 1등급의 {m_g1_share:.1f}%를 차지하며, 이들의 1등급 비중은 {m_g1_rate:.1f}%에 달합니다. "
     else:
         multi_msg = ""
 
     st.warning(
-        f"Part 3 결론: 가장 위험한 1등급일수록 인허가번호, 품목보고번호, 바코드 3종을 모두 갖춘 비율이 "
+        f"Part 3 결론 ({year_range[0]}년부터 {year_range[1]}년까지의 지표 기준): "
+        f"가장 위험한 1등급일수록 인허가번호, 품목보고번호, 바코드 3종을 모두 갖춘 비율이 "
         f"{g1_all3_pct:.1f}%(3등급 {g3_all3_pct:.1f}%)로 낮아 유통망 POS 차단이나 사후 추적이 어렵습니다. "
         f"{multi_msg}따라서 사후 회수에만 의존하기보다 무허가 제조를 사전에 차단하는 규제와 점검 체계가 필요합니다."
     )
@@ -591,3 +597,24 @@ with tab3:
                     st.link_button("식약처 원본 이미지 열기", row["FIRST_IMG"])
                 else:
                     st.info("등록된 제품 이미지가 없습니다.")
+
+# ---------- 5. 최종 결론 및 데이터의 한계 (모든 탭 하단에 나란히 고정 표시) ----------
+st.divider()
+col_final, col_limit = st.columns([1.35, 1])
+
+with col_final:
+    st.subheader("최종 결론 (2013-2026년 전체 기준)")
+    st.success(
+        "식품 유형마다 주로 발생하는 회수 원인이 다르며(농산물 잔류농약, 축산물 미생물, 건강기능식품 품질·함량 등), "
+        "가장 치명적인 1등급 회수(133건)의 절반 이상(52.6%)은 위생 불량이 아닌 무등록·불법원료에서 비롯됩니다. "
+        "다만 최근 2년(2025-2026년)에는 미생물과 이물 혼입이 42.0%로 크게 늘었으므로, "
+        "위생·이물 관리 강화와 함께 사후 추적이 어려운 무허가 제조를 사전에 차단하는 규제가 병행되어야 합니다."
+    )
+
+with col_limit:
+    st.subheader("데이터의 한계")
+    st.info(
+        "1. 기간 편중: 전체 389건 중 72.2%(281건)가 2025-2026년(2026년 11월 20일까지)에 집중되어 장기 추세 해석에 유의해야 합니다.\n\n"
+        "2. 비정형 서술 사유: 회수 사유가 161종 자유 텍스트로 기록되어 키워드 규칙으로 7개 범주(커버율 99.7%)로 정제했습니다.\n\n"
+        "3. 일괄 적발 및 미등록 특성: 다량 적발 건수에는 동일 업체 1일 일괄 단속 사례가 포함되며, 농산물 등은 품목보고번호·바코드 대상이 아닐 수 있습니다."
+    )
